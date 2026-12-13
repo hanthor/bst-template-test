@@ -194,6 +194,11 @@ update-bst-ci:
     scripts/update-bst-ci.sh
 
 # ── Test ──────────────────────────────────────────────────────────────
+# Test the scripts in scripts/ against throwaway repositories (no network)
+[group('test')]
+test-scripts:
+    tests/scripts.sh
+
 # Lint the exported image with bootc's own checks
 [group('test')]
 lint image_ref=("localhost/" + image_name + ":" + image_tag):
