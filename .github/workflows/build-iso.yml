@@ -1,0 +1,185 @@
+name: Build the live ISO
+
+# Builds a live ISO of the image that build.yml pushed, boots it in QEMU
+# until the desktop is up, and keeps it as an Actions artifact. On main it
+# also pushes the ISO to GHCR as ghcr.io/<owner>/<repository>/live-iso:latest.
+#
+# The ISO is Dakota's live ISO: `just iso` runs Dakota's build script from
+# dakota.bst:iso/tools.bst, which comes from Bluefin's cache. Nothing is
+# compiled here. A system installed from the ISO follows
+# ghcr.io/<owner>/<repository>:latest. See docs/iso.md.
+
+on:
+  # build.yml runs on push to main, on a schedule and by hand, never on a
+  # pull request, so no fork's code reaches this workflow.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Build the image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      push_iso:
+        description: 'Push the ISO to GHCR (live-iso:latest)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # build.yml's first run in a new copy of the template only sets it up and
+  # pushes no image, so there is nothing to put on an ISO yet.
+  setup:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - id: check
+        run: echo "ready=$(scripts/is-set-up.sh)" >> "$GITHUB_OUTPUT"
+
+  iso:
+    # After build.yml: only when it pushed (it pushes from main only).
+    needs: setup
+    if: needs.setup.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Keep equal to bst2_image in the Justfile.
+      BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit that build.yml built, so the junction (and with it the
+          # ISO tools) matches the image.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Install QEMU and enable KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+
+      - name: Image name
+        id: name
+        run: |
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${repo}" >> "$GITHUB_OUTPUT"
+          echo "name=${repo#*/}" >> "$GITHUB_OUTPUT"
+
+      # Pin :latest to its digest and check build.yml's keyless signature, so
+      # the ISO holds exactly the image that CI built and signed.
+      - name: Resolve and verify the image
+        id: image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          # skopeo's login, read again by `just iso` (for a private package).
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$GITHUB_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest=$(skopeo inspect --format '{{.Digest}}' "docker://${IMAGE}:latest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          cosign verify "${IMAGE}@${digest}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/build.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "- Image: \`${IMAGE}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - run: podman pull -q "$BST2_IMAGE"
+
+      - name: Build the ISO
+        env:
+          BUILD_IMAGE_NAME: ${{ steps.name.outputs.name }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
+        run: |
+          df -h /
+          just iso "docker://${IMAGE}@${DIGEST}" "${IMAGE}:latest"
+          df -h /
+
+      - name: Boot the ISO in QEMU
+        env:
+          BUILD_IMAGE_NAME: ${{ steps.name.outputs.name }}
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          just iso-test
+
+      - name: Upload the boot log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iso-boot-log
+          path: |
+            .build-iso/serial.log
+            .build-iso/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # About 5 GB. Free for public repositories; a private repository on the
+      # Free plan has 500 MB of Actions storage, which it does not fit in.
+      - name: Upload the ISO
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.name }}-live-iso
+          path: |
+            .build-iso/*.iso
+            .build-iso/*.iso-CHECKSUM
+          compression-level: 0
+          retention-days: 14
+
+      - name: Setup ORAS
+        if: ${{ github.event_name == 'workflow_run' || inputs.push_iso }}
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      # A GitHub release asset must be smaller than 2 GiB, so the ISO goes to
+      # GHCR instead. `oras pull ghcr.io/<owner>/<repository>/live-iso:latest`
+      # downloads it.
+      - name: Push the ISO to GHCR
+        if: ${{ github.event_name == 'workflow_run' || inputs.push_iso }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          NAME: ${{ steps.name.outputs.name }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          cd .build-iso
+          oras push "${IMAGE}/live-iso:latest,$(date -u +%Y%m%d)" \
+            --artifact-type application/vnd.tuna-os.live-iso \
+            --annotation "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.base.digest=${DIGEST}" \
+            "${NAME}-live.iso:application/vnd.efi.iso" \
+            "${NAME}-live.iso-CHECKSUM:text/plain"
+          {
+            echo "- ISO: \`${IMAGE}/live-iso:latest\`"
+            echo "  Download: \`oras pull ${IMAGE}/live-iso:latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,64 @@
+name: Update bst-ci
+
+# Weekly: move the tuna-os/bst-ci pins (the reusable workflows and
+# bst_ci_commit in the Justfile) to bst-ci's newest main commit, and open a
+# pull request. The GitHub Actions themselves are updated by Dependabot
+# (.github/dependabot.yml). As with Update Dakota, add a BOT_TOKEN secret if
+# you want the pull request check to run on these pull requests.
+
+on:
+  schedule:
+    - cron: '0 6 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Move the pins
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out=$(scripts/update-bst-ci.sh)
+          echo "$out"
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "summary=${out#update-bst-ci: }" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          # Pushing changes to .github/workflows/ needs a token with the
+          # workflow scope; the default GITHUB_TOKEN cannot do it.
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
+          SUMMARY: ${{ steps.update.outputs.summary }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::bst-ci has an update (${SUMMARY}), but this workflow needs a BOT_TOKEN secret to open the pull request. See docs/reference.md#updates, or run just update-bst-ci yourself."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git switch -c auto/update-bst-ci
+          git commit -qam "chore: update bst-ci (${SUMMARY})"
+          git push -f origin auto/update-bst-ci
+          body="Moves the tuna-os/bst-ci pins to bst-ci's newest main commit: ${SUMMARY}. See https://github.com/tuna-os/bst-ci/commits/main for what changed."
+          gh pr view auto/update-bst-ci --json state -q .state 2>/dev/null | grep -q OPEN \
+            || gh pr create --head auto/update-bst-ci --title "chore: update bst-ci" --body "$body"

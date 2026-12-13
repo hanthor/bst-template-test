@@ -1,0 +1,63 @@
+name: Update Dakota
+
+# Weekly: move elements/dakota.bst to Dakota's newest commit with a green
+# build, and open a pull request. Merging it rebuilds your image on the new
+# Bluefin. Pull requests that the default GITHUB_TOKEN opens do not start
+# other workflows; to get the pull request check on it, add a token as the
+# BOT_TOKEN secret (a fine-grained token with contents and pull-requests
+# write on this repository).
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Move the junction
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out=$(scripts/update-dakota.sh)
+          echo "$out"
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "summary=${out#update-dakota: }" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+          SUMMARY: ${{ steps.update.outputs.summary }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git switch -c auto/update-dakota
+          git commit -qam "chore: update Dakota (${SUMMARY})"
+          git push -f origin auto/update-dakota
+          body="Moves elements/dakota.bst to projectbluefin/dakota's newest commit with a green build: ${SUMMARY}."
+          gh pr view auto/update-dakota --json state -q .state 2>/dev/null | grep -q OPEN \
+            || gh pr create --head auto/update-dakota --title "chore: update Dakota" --body "$body" \
+            || {
+              echo "::error::Couldn't open the pull request. In Settings, Actions, General, tick \"Allow GitHub Actions to create and approve pull requests\" and save, or add a BOT_TOKEN secret. The update is on the auto/update-dakota branch."
+              exit 1
+            }

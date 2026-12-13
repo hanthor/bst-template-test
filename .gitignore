@@ -1,0 +1,17 @@
+.bst/
+.build-out/
+.build-ownership/
+.build-ownership-source/
+.cache/
+logs/
+.build-iso/
+*.img
+*.raw
+# Fetched from Dakota at the junction's commit by `just dakota-tools`
+scripts/ownership_metadata.py
+files/fakecap/
+# Private signing key: never commit it (docs/signing.md)
+cosign.key
+*.key
+.build-layer/
+.build-layer-parts/

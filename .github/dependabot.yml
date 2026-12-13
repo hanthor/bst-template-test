@@ -1,0 +1,22 @@
+# Keeps the GitHub Actions in .github/workflows/ up to date. They are pinned
+# by commit SHA with the version in a comment; Dependabot bumps both and
+# opens one grouped pull request a week. The tuna-os/bst-ci pins follow its
+# main branch instead, so .github/workflows/update-bst-ci.yml moves those.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: tuna-os/bst-ci
+
+  # The base image of the layered path (layered/Containerfile), pinned by
+  # digest. A new digest for its tag arrives as a pull request.
+  - package-ecosystem: docker
+    directory: /layered
+    schedule:
+      interval: weekly

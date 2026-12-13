@@ -1,0 +1,67 @@
+name: Check a pull request
+
+# Before a pull request merges: lint the .bst files, then estimate the
+# build. The estimate comment lists the elements that no public cache has
+# (those build in CI) and, for Dakota's elements among them, why their
+# cache keys changed. Set alignment_fatal to true to fail a pull request
+# that makes Dakota's elements build again.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    uses: tuna-os/bst-ci/.github/workflows/lint-bst.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main
+    with:
+      elements_roots: elements/custom elements/oci
+
+  estimate:
+    uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    with:
+      image_name: image
+      bst_target: oci/image.bst
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      plan_from_remotes: true
+      history_workflow: build.yml
+      alignment_fatal: false
+
+  examples:
+    # Every example in examples/desktops/ still loads against the Dakota
+    # commit in elements/dakota.bst (scripts/check-examples.sh). A junction
+    # that is not pinned to a commit yet gets pinned here, and the lines to
+    # commit are in the run summary.
+    name: check the desktop examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Pin unpinned junctions
+        run: |
+          set -euo pipefail
+          for f in $(grep -l '^kind: junction' -r examples/desktops --include='*.bst'); do
+            if ! grep -Eq '/archive/[0-9a-f]{40}\.tar\.gz' "$f"; then
+              scripts/pin-junction.sh "$f"
+              grep -E '^ *(url|ref):' "$f"
+              {
+                echo "### Pin for \`$f\`"
+                echo '```yaml'
+                grep -E '^ *(url|ref):' "$f"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: bst show each example
+        run: scripts/check-examples.sh

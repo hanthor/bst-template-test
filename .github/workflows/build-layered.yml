@@ -1,0 +1,97 @@
+name: Build the layered image
+
+# The layered path (docs/layered.md): your elements from
+# elements/layered/layer.bst, copied onto the published image in
+# layered/Containerfile. On pull requests that touch it, this only builds
+# the image (and runs bootc container lint in it). On main, and by hand, it
+# also pushes ghcr.io/<owner>/<image>:layered with a keyless signature.
+
+on:
+  pull_request:
+    paths:
+      - layered/**
+      - elements/layered/**
+      - elements/custom/**
+      - files/custom/**
+      - .github/workflows/build-layered.yml
+  push:
+    branches: [main]
+    paths:
+      - layered/**
+      - elements/layered/**
+      - elements/custom/**
+      - files/custom/**
+      - .github/workflows/build-layered.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # A new copy of the template builds once build.yml has set it up.
+  setup:
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        run: echo "ready=$(scripts/is-set-up.sh)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: setup
+    if: needs.setup.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signature
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Build the layer and the image
+        run: just build-layered
+
+      - name: Push and sign
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          name=$(sed -n 's/^export image_name := env("BUILD_IMAGE_NAME", "\([^"]*\)").*/\1/p' Justfile)
+          dest="ghcr.io/${repo}:layered"
+          echo "$GITHUB_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman push --digestfile digest "localhost/${name}:layered" "docker://${dest}"
+          echo "DEST=${dest}@$(cat digest)" >> "$GITHUB_ENV"
+          echo "Pushed ${dest}@$(cat digest)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install cosign
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign (keyless)
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes "$DEST"

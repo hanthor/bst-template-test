@@ -1,0 +1,22 @@
+# The layered image: a published bootc image, pinned by digest, with your
+# layer copied on top. See docs/layered.md.
+#
+# `just build-layered` and .github/workflows/build-layered.yml build it.
+# Dependabot (.github/dependabot.yml) opens a pull request when the tag's
+# digest changes, so the base only moves when you merge.
+#
+# The base must be built from the same Dakota as elements/dakota.bst, or
+# from a fork of it (tuna-os's images are): programs you build with
+# BuildStream link against Dakota's libraries and expect to find them.
+FROM ghcr.io/tuna-os/ohio:latest@sha256:a60dc11cb4731479accdc33e13bdba2643668fc742847e80ddbf1bba10455e5c
+
+# The build context is .build-layer/. `just layer` fills it with the
+# elements listed in elements/layered/layer.bst, each without its
+# dependencies.
+COPY . /
+
+# The build date as the version, as `just export` does for the normal image.
+ARG IMAGE_VERSION=0
+RUN sed -i -e "s/^VERSION_ID=.*/VERSION_ID=\"${IMAGE_VERSION}\"/" \
+        -e "s/^IMAGE_VERSION=.*/IMAGE_VERSION=\"${IMAGE_VERSION}\"/" /usr/lib/os-release \
+    && bootc container lint

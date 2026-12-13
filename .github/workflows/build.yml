@@ -1,0 +1,333 @@
+name: Build the image
+
+# Builds oci/image.bst on free GitHub runners and pushes it to GHCR as
+# ghcr.io/<owner>/<repository>.
+#
+# tuna-os/bst-ci's multirunner-build.yml plans and builds the elements that
+# no public cache has, across parallel jobs, and passes their BuildStream
+# cache between jobs as archives on GHCR. Most of the image is Dakota's and
+# comes from cache.projectbluefin.io, so usually only your own elements and
+# the image assembly build. build_final then builds the image, exports it,
+# splits it into layers with chunkah, pushes it and signs it (keyless
+# cosign, no secrets needed).
+#
+# In a new copy of the template, the first run only sets the copy up: it
+# runs scripts/setup.sh with your account and repository name, commits the
+# result and starts this workflow again on that commit.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  schedule:
+    # Daily, to pick up the Dakota junction updates and security fixes.
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+    inputs:
+      push_image:
+        description: 'Push the image to GHCR'
+        type: boolean
+        default: true
+
+env:
+  BST_TARGET: oci/image.bst
+  # Keep equal to bst2_image below and to bst2_image in the Justfile.
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+  # Keep equal to the multirunner-build.yml pin below.
+  BST_CI_COMMIT: 8c5259b5ab6c5aae9a3222d71d9002e75c1621a6
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: First-run setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # commit the setup
+      actions: write  # start the build again on that commit
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is this copy set up?
+        id: check
+        run: echo "ready=$(scripts/is-set-up.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up this copy and build again
+        if: steps.check.outputs.ready == 'false' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/setup.sh "${GITHUB_REPOSITORY_OWNER}" "${GITHUB_REPOSITORY#*/}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Set up ${GITHUB_REPOSITORY#*/} from the template"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          # A push with GITHUB_TOKEN starts no workflows; a dispatch does.
+          gh workflow run build.yml --ref main
+          {
+            echo "### Set up ${GITHUB_REPOSITORY}"
+            echo "Filled in your names (scripts/setup.sh) and committed them."
+            echo "The real build is the next **Build the image** run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  multirunner:
+    needs: setup
+    if: needs.setup.outputs.ready == 'true'
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main
+    permissions:
+      contents: read
+      packages: write
+    with:
+      # Names the cache archives on GHCR: ghcr.io/<repo>/cache-image-*.
+      image_name: image
+      bst_target: oci/image.bst
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      # Plan only what no public cache has.
+      plan_from_remotes: true
+      plan_strategy: single_owner
+      delta_chunk_archives: true
+      # Start the chunks that need nothing from core beside it.
+      early_chunks: true
+      num_chunks: '4'
+      soft_core_budget: true
+      soft_chunk_budget: true
+
+  build_final:
+    needs: [setup, multirunner]
+    if: always() && needs.setup.outputs.ready == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      # Ubuntu 24.04's podman 4.9 leaves /etc/hostname, /etc/resolv.conf
+      # and /run mount points in the squashed image (the ownership check in
+      # `just export` rejects them) and drops the layer annotations chunkah
+      # writes. Dakota upgrades podman the same way. Run it before the disk
+      # cleanup, which deletes the /lib32 target and breaks the apt upgrade.
+      - name: Upgrade podman
+        uses: projectbluefin/actions/bootc-build/setup-runner@996f0e14d3a74b4b6bc91db7f0c285daf9903a8e # v1
+        with:
+          storage-backend: none
+          update-podman: true
+
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out bst-ci
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ env.BST_CI_COMMIT }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - name: Image name
+        id: name
+        run: |
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${repo}" >> "$GITHUB_OUTPUT"
+          echo "name=${repo#*/}" >> "$GITHUB_OUTPUT"
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # What the multirunner jobs built. Everything else comes from the
+      # public caches during the build below.
+      - name: Restore the core and chunk caches
+        env:
+          MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
+          CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
+          # The core archive's tag: its cache key when an earlier run built
+          # the same core and this run skipped it, else latest.
+          CORE_TAG: ${{ needs.multirunner.outputs.core_tag || 'latest' }}
+        run: |
+          mkdir -p ~/.cache/buildstream
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          base="ghcr.io/${repo}/cache-image"
+          restore() {
+            python3 .bst-ci/scripts/cas_transport.py exists "$1" \
+              && python3 .bst-ci/scripts/cas_transport.py restore "$1" ~/.cache/buildstream
+          }
+          restore "${base}-core:${CORE_TAG}" || echo "::notice::no core cache; it builds here"
+          echo "${MATRIX_KEYS:-[]}" | jq -r '.[]' | while read -r chunk; do
+            key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
+            { [ -n "$key" ] && restore "${base}-${chunk}:${key}"; } \
+              || restore "${base}-${chunk}:latest" \
+              || echo "::warning::no cache for ${chunk}; it builds here"
+          done
+          df -h /
+
+      - name: Capture build timestamp
+        id: timestamp
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+        run: |
+          mkdir -p logs
+          just bst --log-file /src/logs/build-final.log build "$BST_TARGET"
+
+      - name: Export the image
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          BUILD_IMAGE_NAME: ${{ steps.name.outputs.name }}
+          OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
+          OCI_IMAGE_REVISION: ${{ github.sha }}
+          EXPORT_DROP_BST_CACHE: '1'
+        run: just export
+
+      - name: Chunkify and lint
+        env:
+          BUILD_IMAGE_NAME: ${{ steps.name.outputs.name }}
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          just chunkify
+          sudo podman image prune -f >/dev/null || true
+          just lint
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Push to GHCR
+        id: push
+        if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.push_image) }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          sudo podman tag "localhost/${NAME}:latest" "${IMAGE}:latest"
+          digestfile="${RUNNER_TEMP}/digest"
+          for i in 1 2 3; do
+            sudo podman push --compression-format=zstd --digestfile "$digestfile" "${IMAGE}:latest" && break
+            [ "$i" = 3 ] && { echo "::error::push failed three times"; exit 1; }
+            sleep 10
+          done
+          digest=$(sudo cat "$digestfile")
+          # Copy the other tags by digest, so that every tag is the same image.
+          for tag in "$(date -u +%Y%m%d)" "${GITHUB_SHA}"; do
+            sudo skopeo copy --preserve-digests "docker://${IMAGE}@${digest}" "docker://${IMAGE}:${tag}"
+          done
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Pushed \`${IMAGE}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Switch to it: \`sudo bootc switch ${IMAGE}:latest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # GHCR makes new packages private, and computers can't download a
+      # private image without logging in. Only you can change that, on the
+      # package's page.
+      - name: Check that the image is public
+        if: steps.push.outcome == 'success'
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          if skopeo inspect --no-creds --raw "docker://${IMAGE}:latest" > /dev/null 2>&1; then
+            echo "${IMAGE} is public."
+          else
+            page="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/${NAME}"
+            msg="${IMAGE} is private, so computers can't download it. Open ${page}, then Package settings, Change visibility, Public."
+            echo "::warning title=Make your image public::${msg}"
+            echo "> [!WARNING]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> ${msg}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  sign:
+    needs: build_final
+    if: ${{ !cancelled() && needs.build_final.result == 'success' && needs.build_final.outputs.digest != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: write
+      id-token: write
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Keyless: the signature names this workflow; anyone can check it with
+      # `cosign verify` (see docs/signing.md). It needs no secrets.
+      - name: Sign the image (keyless)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ needs.build_final.outputs.image }}@${{ needs.build_final.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes "$REF"
+          cosign verify "$REF" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: files/signing
+          sparse-checkout-cone-mode: false
+
+      # With your own key (docs/signing.md): installed systems that have
+      # custom/signing.bst check this signature before they update. It is
+      # written as the sha256-<digest>.sig attachment that containers/image
+      # reads (use-sigstore-attachments). Skipped until you add the
+      # COSIGN_PRIVATE_KEY secret.
+      - name: Sign the image (your key)
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          REF: ${{ needs.build_final.outputs.image }}@${{ needs.build_final.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$COSIGN_PRIVATE_KEY" ]; then
+            echo "::notice::no COSIGN_PRIVATE_KEY secret; keyless signature only"
+            exit 0
+          fi
+          if [ ! -f files/signing/cosign.pub ]; then
+            echo "::error::COSIGN_PRIVATE_KEY is set but files/signing/cosign.pub is missing"
+            exit 1
+          fi
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
+            --new-bundle-format=false --use-signing-config=false "$REF"
+          # The key that installed systems hold must verify the push.
+          cosign verify --key files/signing/cosign.pub --new-bundle-format=false "$REF" > /dev/null
