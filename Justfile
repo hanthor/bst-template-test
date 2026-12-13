@@ -7,7 +7,7 @@ default:
     @just --list
 
 # ── Configuration ─────────────────────────────────────────────────────
-export image_name := env("BUILD_IMAGE_NAME", "my-image")
+export image_name := env("BUILD_IMAGE_NAME", "bst-template-test")
 export image_tag := env("BUILD_IMAGE_TAG", "latest")
 
 # The BuildStream container. Keep it equal to BST2_IMAGE in

@@ -31,12 +31,12 @@ variables:
   # Your image. image-repo is the GHCR repository that `bootc upgrade`
   # follows: ghcr.io/<image-owner>/<image-repo>. scripts/setup.sh sets
   # these from your repository name.
-  image-owner: my-org
-  image-repo: my-image
-  image-title: My Image
+  image-owner: hanthor
+  image-repo: bst-template-test
+  image-title: Bst Template Test
   image-description: A custom bootc image built on Bluefin (Dakota)
-  image-vendor: my-org
-  image-url: https://github.com/my-org/my-image
+  image-vendor: hanthor
+  image-url: https://github.com/hanthor/bst-template-test
   ownership-variant: default
 
 config:

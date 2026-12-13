@@ -21,9 +21,9 @@ variables:
   strip-binaries: ""
 
 environment:
-  IMAGE_NAME: "my-image"
-  IMAGE_VENDOR: "my-org"
-  IMAGE_REF: "ostree-unverified-registry:docker://ghcr.io/my-org/my-image"
+  IMAGE_NAME: "bst-template-test"
+  IMAGE_VENDOR: "hanthor"
+  IMAGE_REF: "ostree-unverified-registry:docker://ghcr.io/hanthor/bst-template-test"
   IMAGE_FLAVOR: "main"
   # image-info.json only: the real tag is known at runtime, not build time
   # (one digest is published as :testing and promoted to :stable), so
@@ -32,15 +32,15 @@ environment:
   VERSION_ID: "0"
   IMAGE_VERSION: "0"
 
-  IMAGE_PRETTY_NAME: "My Image"
-  VENDOR_NAME: "my-org"
-  VENDOR_URL: "https://github.com/my-org/my-image"
-  HOME_URL: "https://github.com/my-org/my-image"
-  DOCUMENTATION_URL: "https://github.com/my-org/my-image"
-  SUPPORT_URL: "https://github.com/my-org/my-image/issues"
-  BUG_SUPPORT_URL: "https://github.com/my-org/my-image/issues"
+  IMAGE_PRETTY_NAME: "Bst Template Test"
+  VENDOR_NAME: "hanthor"
+  VENDOR_URL: "https://github.com/hanthor/bst-template-test"
+  HOME_URL: "https://github.com/hanthor/bst-template-test"
+  DOCUMENTATION_URL: "https://github.com/hanthor/bst-template-test"
+  SUPPORT_URL: "https://github.com/hanthor/bst-template-test/issues"
+  BUG_SUPPORT_URL: "https://github.com/hanthor/bst-template-test/issues"
   CODE_NAME: "custom"
-  ID: "my-image"
+  ID: "bst-template-test"
 
 config:
   build-commands:
