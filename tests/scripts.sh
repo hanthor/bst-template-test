@@ -361,6 +361,109 @@ out=$(cd "$r" && scripts/check-examples.sh nope 2>&1); rc=$?
 check "check-examples: unknown example exits 2" 2 "$rc"
 contains "check-examples: unknown example message" "no example 'nope'" "$out"
 
+# `just bst show` is replaced by a stub that records the arguments and what
+# the temporary project looks like, and fails for any target named in
+# STUB_JUST_FAIL.
+jstubs="$work/just-stubs"
+mkdir -p "$jstubs"
+cat > "$jstubs/just" <<'EOF'
+#!/usr/bin/env bash
+{
+    echo "args: $*"
+    echo "conf: $(tr '\n' '|' < project.conf)"
+    echo "files: $(find . -type f | sort | tr '\n' ' ')"
+} >> "${STUB_LOG:?}"
+for a in "$@"; do
+    [ -z "${STUB_JUST_FAIL-}" ] || [ "$a" != "$STUB_JUST_FAIL" ] || exit 1
+done
+exit 0
+EOF
+chmod +x "$jstubs/just"
+
+# A git repository with four examples: a plain one, one layered on xfce,
+# one with an unpinned junction (needs the project.conf addition), and one
+# whose elements are fine but whose junction is pinned.
+make_examples_repo() {
+    local d ex
+    d=$(make_repo)
+    ex="$d/examples/desktops"
+    mkdir -p "$ex/xfce/elements/custom" "$ex/explicit-base/elements/custom" \
+        "$ex/explicit-base/elements/oci/layers" "$ex/tuna-desktop/elements/custom" \
+        "$ex/kde/elements/custom"
+    printf 'kind: stack\n' > "$ex/xfce/elements/xfce.bst"
+    printf 'kind: stack\n' > "$ex/xfce/elements/custom/desktop.bst"
+    printf 'kind: stack\n' > "$ex/explicit-base/elements/custom/base.bst"
+    printf 'kind: stack\n' > "$ex/explicit-base/elements/oci/layers/stack.bst"
+    printf 'kind: junction\nsources:\n- kind: tar\n  url: https://github.com/acme/tuna/archive/main.tar.gz\n' \
+        > "$ex/tuna-desktop/elements/tuna-desktop.bst"
+    printf 'kind: stack\n' > "$ex/tuna-desktop/elements/custom/tuna-shell.bst"
+    printf 'kind: junction\nsources:\n- kind: tar\n  url: https://github.com/acme/kde/archive/%s.tar.gz\n' "$old" \
+        > "$ex/kde/elements/kde.bst"
+    printf 'kind: stack\n' > "$ex/kde/elements/custom/desktop.bst"
+    git -C "$d" init -q
+    git -C "$d" add -A
+    echo "$d"
+}
+
+r=$(make_examples_repo)
+tmpdir="$work/tmp-examples"
+mkdir -p "$tmpdir"
+check_examples() { # check_examples <repo> <args...>; the just stub's log goes to $log
+    local dir=$1
+    shift
+    : > "$log"
+    out=$(cd "$dir" && PATH="$jstubs:$PATH" TMPDIR="$tmpdir" STUB_LOG="$log" \
+        STUB_JUST_FAIL="${FAIL-}" scripts/check-examples.sh "$@" 2>&1)
+    rc=$?
+}
+
+check_examples "$r" xfce
+check "check-examples: a loading example exits 0" 0 "$rc"
+contains "check-examples: reports the example OK" "check-examples: xfce: OK" "$out"
+contains "check-examples: shows every element the example adds, sorted" \
+    "args: bst show --deps all --format %{name} custom/desktop.bst xfce.bst" "$(cat "$log")"
+contains "check-examples: example files are copied over the template" \
+    "./elements/xfce.bst" "$(grep '^files:' "$log")"
+lacks "check-examples: a plain example leaves project.conf alone" "junctions" "$(grep '^conf:' "$log")"
+check "check-examples: the temporary copy is removed" 0 "$(find "$tmpdir" -mindepth 1 | wc -l)"
+
+check_examples "$r" explicit-base
+check "check-examples: layered example exits 0" 0 "$rc"
+contains "check-examples: layered example has its base's files" "./elements/xfce.bst" "$(grep '^files:' "$log")"
+contains "check-examples: layered example has its own files" "./elements/custom/base.bst" "$(grep '^files:' "$log")"
+contains "check-examples: layered example shows only its own elements" \
+    "custom/base.bst oci/layers/stack.bst" "$(grep '^args:' "$log")"
+lacks "check-examples: layered example does not show its base's elements" "xfce.bst" "$(grep '^args:' "$log")"
+
+check_examples "$r" tuna-desktop
+check "check-examples: junction example exits 0" 0 "$rc"
+contains "check-examples: tuna-desktop marks its junction internal" \
+    "junctions:|  internal:|  - tuna-desktop.bst|" "$(grep '^conf:' "$log")"
+contains "check-examples: an unpinned junction is reported" \
+    "check-examples: tuna-desktop: elements/tuna-desktop.bst is not pinned" "$out"
+lacks "check-examples: junctions are not passed to bst show" "tuna-desktop.bst" "$(grep '^args:' "$log")"
+contains "check-examples: non-junction elements are still shown" "custom/tuna-shell.bst" "$(grep '^args:' "$log")"
+lacks "check-examples: the conf addition stays out of the source checkout" "junctions" "$(cat "$r/project.conf")"
+
+check_examples "$r" kde
+check "check-examples: a pinned junction exits 0" 0 "$rc"
+lacks "check-examples: a pinned junction is not reported" "is not pinned" "$out"
+lacks "check-examples: an example without conf additions adds nothing" "junctions" "$(grep '^conf:' "$log")"
+
+FAIL=custom/desktop.bst check_examples "$r" xfce kde explicit-base
+check "check-examples: a failing example exits 1" 1 "$rc"
+contains "check-examples: names the failing example" "check-examples: xfce: FAILED" "$out"
+contains "check-examples: lists the failed examples" "check-examples: failed: xfce kde" "$out"
+contains "check-examples: keeps going after a failure" "check-examples: explicit-base: OK" "$out"
+check "check-examples: failed runs still remove the temporary copy" 0 "$(find "$tmpdir" -mindepth 1 | wc -l)"
+
+check_examples "$r"
+check "check-examples: no arguments runs every example, exit 0" 0 "$rc"
+for ex in explicit-base kde tuna-desktop xfce; do
+    contains "check-examples: no arguments includes $ex" "check-examples: ${ex}: OK" "$out"
+done
+check "check-examples: no arguments runs bst once per example" 4 "$(grep -c '^args:' "$log")"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
