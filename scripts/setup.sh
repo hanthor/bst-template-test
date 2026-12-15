@@ -26,12 +26,16 @@ if ! [[ "$owner" =~ ^[a-z0-9][a-z0-9._-]*$ && "$image" =~ ^[a-z0-9][a-z0-9._-]*$
     exit 2
 fi
 title=${3:-$(printf '%s' "$image" | sed -E 's/[-_.]+/ /g; s/\b(.)/\u\1/g')}
+# The title goes into sed replacement text below, where \ and & are special
+# and | ends the expression. Escape them, or "Tom & Jerry" is spliced into the
+# files as the matched template text, not as the title.
+title_sed=$(printf '%s' "$title" | sed -e 's/[\\&|]/\\&/g')
 
 sed -i -E "s/^name: .*/name: ${image}/" project.conf
 sed -i -E \
     -e "s|^(  image-owner: ).*|\1${owner}|" \
     -e "s|^(  image-repo: ).*|\1${image}|" \
-    -e "s|^(  image-title: ).*|\1${title}|" \
+    -e "s|^(  image-title: ).*|\1${title_sed}|" \
     -e "s|^(  image-vendor: ).*|\1${owner}|" \
     -e "s|^(  image-url: ).*|\1https://github.com/${owner}/${image}|" \
     elements/oci/image-base.bst
@@ -40,7 +44,7 @@ sed -i -E \
     -e "s|^(  IMAGE_NAME: ).*|\1\"${image}\"|" \
     -e "s|^(  IMAGE_VENDOR: ).*|\1\"${owner}\"|" \
     -e "s|^(  IMAGE_REF: ).*|\1\"ostree-unverified-registry:docker://ghcr.io/${owner}/${image}\"|" \
-    -e "s|^(  IMAGE_PRETTY_NAME: ).*|\1\"${title}\"|" \
+    -e "s|^(  IMAGE_PRETTY_NAME: ).*|\1\"${title_sed}\"|" \
     -e "s|^(  VENDOR_NAME: ).*|\1\"${owner}\"|" \
     -e "s|^(  (VENDOR_URL\|HOME_URL\|DOCUMENTATION_URL): ).*|\1\"${url}\"|" \
     -e "s|^(  (SUPPORT_URL\|BUG_SUPPORT_URL): ).*|\1\"${url}/issues\"|" \
