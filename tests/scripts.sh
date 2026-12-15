@@ -123,6 +123,16 @@ r=$(make_repo)
 run "$r" scripts/setup.sh acme my.cool_image
 contains "setup: separators in the name become spaces in the title" "image-title: My Cool Image" "$(cat "$r/elements/oci/image-base.bst")"
 
+# A title with sed's special characters (& and |) is written literally.
+r=$(make_repo)
+run "$r" scripts/setup.sh acme amp-image "Tom & Jerry | Co"
+check "setup: title with & and | exit 0" 0 "$rc"
+base=$(cat "$r/elements/oci/image-base.bst")
+contains "setup: & in the title is literal (image-base)" "image-title: Tom & Jerry | Co" "$base"
+osr=$(cat "$r/elements/custom/os-release.bst")
+contains "setup: & in the title is literal (IMAGE_PRETTY_NAME)" 'IMAGE_PRETTY_NAME: "Tom & Jerry | Co"' "$osr"
+lacks "setup: no sed match text left in image-base" "image-title: Tom   image-title" "$base"
+
 # Names from the git remote, https and ssh forms, with and without .git.
 for remote in "https://github.com/Remote-Owner/remote-image.git" \
     "git@github.com:Remote-Owner/remote-image" \
