@@ -12,8 +12,8 @@ kind: junction
 
 sources:
 - kind: tar
-  url: https://github.com/projectbluefin/dakota/archive/43e88601d95f03ea7fbea524a4c85d802e8233c6.tar.gz
-  ref: 21181b845713d20123a236bf4658948e0d360eac02abe18728f8bd973de34995
+  url: https://github.com/projectbluefin/dakota/archive/f027b5448320dcf3a6e08dbdd4d48721a633a82b.tar.gz
+  ref: 0c38b199ccd9f894c7a2063e706b101676c279e503b74fef87c1e707f129906e
 
 config:
   options:
