@@ -157,7 +157,7 @@ jobs:
 
       - name: Setup ORAS
         if: ${{ github.event_name == 'workflow_run' || inputs.push_iso }}
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
 
       # A GitHub release asset must be smaller than 2 GiB, so the ISO goes to
       # GHCR instead. `oras pull ghcr.io/<owner>/<repository>/live-iso:latest`
